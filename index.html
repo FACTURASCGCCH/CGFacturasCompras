@@ -860,30 +860,44 @@ async function decodificarRecorte(img, sx, sy, sw, sh, max){
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
   return decodificarCanvas(c, false);
 }
+async function qrTermico(img, W, H){
+  // Tickets térmicos (impresión gris o desteñida): parte de abajo pasada a blanco y negro con varios umbrales
+  for(const [x,y,w,h,mx] of [[0,H*0.5,W*0.55,H*0.5,1000],[0,H*0.75,W,H*0.25,1400],[0,H*0.5,W*0.55,H*0.5,1600],[W*0.45,H*0.5,W*0.55,H*0.5,1000],[0,H*0.4,W,H*0.6,1400]]){
+    const k = mx / Math.max(w, h), cw = Math.max(1, Math.round(w*k)), ch = Math.max(1, Math.round(h*k));
+    const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, x, y, w, h, 0, 0, cw, ch);
+    const d = ctx.getImageData(0, 0, cw, ch), g = new Uint8Array(cw*ch);
+    for(let i=0, j=0; i<d.data.length; i+=4, j++) g[j] = d.data[i]*0.3 + d.data[i+1]*0.59 + d.data[i+2]*0.11;
+    for(const um of [130, 115, 145]){
+      const p = new Uint8ClampedArray(d.data.length);
+      for(let j=0; j<g.length; j++){ const v = g[j] < um ? 0 : 255; p[j*4] = p[j*4+1] = p[j*4+2] = v; p[j*4+3] = 255; }
+      const r = typeof jsQR === 'function' ? jsQR(p, cw, ch, { inversionAttempts: 'dontInvert' }) : null;
+      const q = r && r.data && parsearQRDGI(r.data);
+      if(q) return q;
+    }
+  }
+  return null;
+}
 async function buscarQR(fuente){
   try{
     if(!fuente) return null;
     const img = await cargarImagenQR(fuente);
     const W = img.naturalWidth || img.videoWidth || img.width, H = img.naturalHeight || img.videoHeight || img.height;
-    // Toda la hoja; después la parte de abajo (donde suele estar el QR de DGI), los cuatro cuartos y el centro
-    const intentos = [
-      [0,0,W,H,1600], [0,H*0.4,W,H*0.6,1800], [0,H*0.66,W,H*0.34,1400],
-      [0,H*0.5,W*0.55,H*0.5,1400], [W*0.45,H*0.5,W*0.55,H*0.5,1400],
-      [0,0,W*0.55,H*0.5,1400], [W*0.45,0,W*0.55,H*0.5,1400], [W*0.2,H*0.2,W*0.6,H*0.6,1400], [0,0,W,H,1000]
-    ];
-    for(const [x,y,w,h,mx] of intentos){
-      const t = await decodificarRecorte(img, x, y, w, h, mx);
-      const q = t && parsearQRDGI(t);
-      if(q) return q;
-    }
-    // Fotos grandes del celular: un último intento de la mitad de abajo con más resolución
-    if(Math.max(W, H) > 1800){
-      for(const [x,y,w,h] of [[0,H*0.45,W,H*0.55],[0,H*0.3,W,H*0.4]]){
-        const t = await decodificarRecorte(img, x, y, w, h, 2600);
-        const q = t && parsearQRDGI(t);
-        if(q) return q;
-      }
-    }
+    const probar = async lista => {
+      for(const [x,y,w,h,mx] of lista){ const t = await decodificarRecorte(img, x, y, w, h, mx); const q = t && parsearQRDGI(t); if(q) return q; }
+      return null;
+    };
+    // 1) rápido: toda la hoja y la parte de abajo (donde suele estar el QR de DGI)
+    let q = await probar([[0,0,W,H,1600], [0,H*0.4,W,H*0.6,1800]]);
+    // 2) tickets térmicos de estación de servicio
+    if(!q) q = await qrTermico(img, W, H);
+    // 3) cuartos, centro y otros recortes
+    if(!q) q = await probar([[0,H*0.66,W,H*0.34,1400], [0,H*0.5,W*0.55,H*0.5,1400], [W*0.45,H*0.5,W*0.55,H*0.5,1400],
+      [0,0,W*0.55,H*0.5,1400], [W*0.45,0,W*0.55,H*0.5,1400], [W*0.2,H*0.2,W*0.6,H*0.6,1400]]);
+    // 4) fotos grandes del celular: la mitad de abajo con más resolución
+    if(!q && Math.max(W, H) > 1800) q = await probar([[0,H*0.45,W,H*0.55,2600], [0,H*0.3,W,H*0.4,2600]]);
+    return q;
   }catch(e){ console.warn('QR', e); }
   return null;
 }
@@ -932,6 +946,7 @@ async function procesarImagen(base64, mediaType, nombre, fuenteQR){
   currentPhotoBase64 = base64;
   currentPhotoMedia = mediaType;
   const miId = ++lecturaId;
+  const geminiP = leerFactura(base64, mediaType).then(d=>({ d }), e=>({ e }));   // la foto se lee en paralelo; el QR igual tiene prioridad
 
   const previewWrap = document.getElementById('previewWrap');
   previewWrap.innerHTML = `<div class="preview"><img src="data:${mediaType};base64,${base64}"><div class="info">${nombre}</div></div>`;
@@ -954,14 +969,15 @@ async function procesarImagen(base64, mediaType, nombre, fuenteQR){
     statusWrap.innerHTML = `<div class="status ok">🔳 Datos tomados del código QR de DGI (RUT, N°, fecha e importe exactos)${nombreBase ? ` · Proveedor de la base: <b>${escapeHtml(nombreBase)}</b>` : ''}.${qr.nc ? ' <b>Es una NOTA DE CRÉDITO.</b>' : ''}</div>
       <div class="status busy" id="qrCompletando" style="margin-top:6px;"><div class="spinner"></div> ${nombreBase ? 'Revisando la moneda en la foto... (ya podés completar el resto)' : 'Buscando el nombre del proveedor en la foto... (ya podés completar el resto)'}</div>`;
     document.getElementById('formCard').style.display = 'block';
-    completarConFoto(miId, base64, mediaType);    // no se espera: el formulario ya está listo
+    completarConFoto(miId, geminiP);    // no se espera: el formulario ya está listo
     return;
   }
 
   // 2) Sin QR: se lee toda la factura de la foto
   statusWrap.innerHTML = `<div class="status busy"><div class="spinner"></div> No tiene código QR (o no se pudo leer). Leyendo la factura...</div>`;
   try{
-    const data = await leerFactura(base64, mediaType);
+    const rG = await geminiP; if(rG.e) throw rG.e;
+    const data = rG.d;
     if(miId !== lecturaId) return;
     llenarFormulario(data);
     statusWrap.innerHTML = `<div class="status ok">✓ Datos leídos de la foto (sin código QR). Revisá y confirmá antes de guardar.</div>`;
@@ -975,9 +991,8 @@ async function procesarImagen(base64, mediaType, nombre, fuenteQR){
 }
 
 // Después del QR: la foto solo completa lo que el QR no trae (nombre del proveedor y moneda). Nunca pisa los datos del QR.
-async function completarConFoto(miId, base64, mediaType){
-  let data = null;
-  try{ data = await leerFactura(base64, mediaType); }catch(e){ console.warn(e); }
+async function completarConFoto(miId, geminiP){
+  const rG = await geminiP; const data = rG.d || null;
   if(miId !== lecturaId) return;
   const el = document.getElementById('qrCompletando');
   const fP = document.getElementById('fProveedor');
@@ -1022,7 +1037,7 @@ async function leerFactura(base64, mediaType){
   "proveedor": "razón social del EMISOR de la factura tal cual figura impresa",
   "rut": "RUT del EMISOR: 12 dígitos, solo números. Es el RUT de quien VENDE (arriba, junto al nombre del emisor). NUNCA el RUT COMPRADOR / RECEPTOR / CLIENTE",
   "numero_factura": "número de factura, solo dígitos si es posible",
-  "fecha": "fecha de emisión en formato AAAA-MM-DD (las facturas son recientes: el año actual es ${new Date().getFullYear()}; mirá bien el año impreso)",
+  "fecha": "fecha de EMISIÓN (la que dice Fecha, NO la fecha de vencimiento) en formato AAAA-MM-DD (las facturas son recientes: el año actual es ${new Date().getFullYear()}; mirá bien el año impreso)",
   "moneda": "UYU o USD",
   "importe_total": numero decimal del monto total de la factura, sin símbolo de moneda ni separador de miles
 }
