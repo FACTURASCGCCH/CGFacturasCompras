@@ -126,10 +126,12 @@
     <h1>Carga de Facturas</h1>
     <p>Casa Grande · Prueba casera (Gemini + Google Sheets)</p>
   </header>
+  <div class="ex-user" id="exUser"></div>
+  <div class="ex-cola" id="exCola"></div>
 
   <div class="card" id="configCard" style="display:none;">
-    <label style="margin-top:0;">Clave de API de Gemini</label>
-    <input type="text" id="cfgApiKey" placeholder="Pegar acá la clave de aistudio.google.com">
+    <label style="display:none;">Clave de API de Gemini</label>
+    <input type="text" id="cfgApiKey" style="display:none;" placeholder="(ya no hace falta: la clave está en el script)">
     <label>URL del Web App de Google Apps Script</label>
     <input type="text" id="cfgScriptUrl" placeholder="https://script.google.com/macros/s/..../exec">
     <button class="btn btn-primary" onclick="guardarConfig()">Guardar configuración</button>
@@ -148,8 +150,8 @@
   <div id="panelCargar">
     <div class="card">
       <div class="camrow">
-        <button class="btn-cam" id="btnCamara" onclick="abrirCamara()">📷 Usar cámara</button>
-        <button class="btn-cam" onclick="document.getElementById('fileInput').click()">🖼️ Elegir imagen</button>
+        <button class="btn-cam btn-cam-primary" onclick="document.getElementById('camInput').click()">📷 Sacar foto</button>
+        <button class="btn-cam" onclick="document.getElementById('fileInput').click()">🖼️ Elegir de la galería</button>
       </div>
       <div id="camaraWrap" style="display:none;">
         <video id="video" autoplay playsinline></video>
@@ -160,8 +162,9 @@
         </div>
       </div>
       <canvas id="canvas" style="display:none;"></canvas>
-      <div class="sub" style="margin-top:8px; text-align:center;">Si "Usar cámara" no funciona en esta vista, abrí este archivo directo en el navegador del celular (no en el visor del chat), o sacá la foto con la app de Cámara y elegila con "Elegir imagen".</div>
+      <div class="sub" style="margin-top:8px; text-align:center;">"Sacar foto" abre la cámara del celular. Si no abre, <button class="link" onclick="abrirCamara()" style="background:none;border:none;color:inherit;text-decoration:underline;cursor:pointer;padding:0;font:inherit;">usar la cámara dentro de la página</button>.</div>
       <input type="file" id="fileInput" accept="image/*">
+      <input type="file" id="camInput" accept="image/*" capture="environment">
       <div id="previewWrap"></div>
       <div id="statusWrap"></div>
     </div>
@@ -524,7 +527,6 @@ function urlScriptValida(u){
 function guardarConfig(){
   const clave = document.getElementById('cfgApiKey').value.trim();
   const url = document.getElementById('cfgScriptUrl').value.replace(/\s+/g, '');
-  if(!clave){ alert('Falta la clave de API de Gemini.'); return; }
   if(!urlScriptValida(url)){
     alert('La URL del script no es correcta.\n\nTiene que empezar con https://script.google.com/macros/s/ y terminar en /exec.\n\nOjo: no es la dirección de esta página (github.io).');
     document.getElementById('cfgScriptUrl').focus();
@@ -535,6 +537,7 @@ function guardarConfig(){
   localStorage.setItem('script_url', url);
   toggleConfig();
   alert('Configuración guardada en este dispositivo.');
+  exIniciar();
   cargarProveedores();
   cargarRubros();
 }
@@ -699,7 +702,7 @@ document.getElementById('fImporte').addEventListener('input', ()=>{
 });
 
 cargarConfigGuardada();
-if(!getApiKey() || !getScriptUrl()){ document.getElementById('configCard').style.display = 'block'; }
+if(!getScriptUrl()){ document.getElementById('configCard').style.display = 'block'; }
 else if(!urlScriptValida(getScriptUrl())){
   document.getElementById('configCard').style.display = 'block';
   setTimeout(()=>alert('La URL del script guardada en este dispositivo no es correcta.\n\nEn Configuración, pegá la URL que empieza con https://script.google.com/macros/s/ y termina en /exec, y tocá Guardar.'), 300);
@@ -720,7 +723,7 @@ async function abrirCamara(){
     let msg = 'No se pudo acceder a la cámara desde esta vista. ';
     if(err.name === 'NotAllowedError') msg += 'Puede que hayas rechazado el permiso, o que este visor no lo permita — probá abrir el archivo directo en el navegador del celular.';
     else if(err.name === 'NotFoundError') msg += 'No se encontró ninguna cámara en el dispositivo.';
-    else msg += 'Probá con "Elegir imagen" y seleccioná una foto ya tomada.';
+    else msg += 'Probá con "Sacar foto" o "Elegir de la galería" y seleccioná una foto ya tomada.';
     alert(msg);
   }
 }
@@ -778,6 +781,12 @@ document.getElementById('fileInput').addEventListener('change', async (e)=>{
   if(!file) return;
   const resized = await resizeImage(file, 1280);
   await procesarImagen(resized.base64, resized.mediaType, file.name || 'Foto elegida', file);
+});
+document.getElementById('camInput').addEventListener('change', async (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const resized = await resizeImage(file, 1280);
+  await procesarImagen(resized.base64, resized.mediaType, 'Foto de la cámara', file);
 });
 
 // ---- Código QR de DGI (e-Factura) ----
@@ -1043,37 +1052,7 @@ async function leerFactura(base64, mediaType){
 }
 Si algún dato no es legible, poné null en ese campo. Si el nombre del proveedor aparece tachado o hay dos nombres (razón social y nombre de fantasía), priorizá la razón social asociada al RUT, no el nombre comercial.`;
 
-  const apiKey = getApiKey();
-  if(!apiKey) throw new Error('Falta configurar la clave de API de Gemini.');
-
-  const MODELOS = ['gemini-3.6-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite'];
-  const errores = [];
-
-  for(const modelo of MODELOS){
-    try{
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { inline_data: { mime_type: mediaType, data: base64 } },
-              { text: prompt }
-            ]
-          }]
-        })
-      });
-      const data = await response.json();
-      if(data.error) throw new Error(data.error.message || 'Error de la API de Gemini');
-      const text = (data.candidates?.[0]?.content?.parts || []).map(p=>p.text||'').join('\n');
-      const clean = text.replace(/```json|```/g,'').trim();
-      return JSON.parse(clean);
-    }catch(err){
-      console.warn(`Falló ${modelo}, probando siguiente...`, err);
-      errores.push(`${modelo}: ${err.message}`);
-    }
-  }
-  throw new Error(errores.join(' | '));
+  return await leerEnServidor(prompt, base64, mediaType);   // la clave de Gemini está en el script
 }
 
 function llenarFormulario(data){
@@ -1101,7 +1080,7 @@ function resetForm(){
   document.getElementById('previewWrap').innerHTML = '';
   document.getElementById('statusWrap').innerHTML = '';
   currentPhotoBase64 = null;
-  document.getElementById('fileInput').value = '';
+  document.getElementById('fileInput').value = ''; document.getElementById('camInput').value = '';
 }
 
 // ---- Control de fecha: avisa si no es del mes actual o del anterior ----
@@ -1378,6 +1357,339 @@ async function descargarCSV(){
   a.click();
   URL.revokeObjectURL(url);
 }
+</script>
+<style>
+  .ex-user{display:none; align-items:center; gap:10px; justify-content:space-between; font-size:13px; padding:8px 12px; border:1px solid #dcd8cb; border-radius:10px; background:#fff; margin:-6px 0 12px;}
+  .ex-link{border:none; background:none; color:#2f5c39; text-decoration:underline; cursor:pointer; font-size:12.5px; padding:0; font-family:inherit;}
+  .ex-cola{display:none; font-size:13px; padding:10px 12px; border-radius:10px; background:#fbe9dd; color:#8a4a20; margin:0 0 12px; line-height:1.45;}
+  .ex-cola.ok{background:#e7f0e6; color:#2f5c39;}
+  .ex-velo{position:fixed; inset:0; background:rgba(30,34,30,.55); z-index:900; display:none; align-items:center; justify-content:center; padding:16px;}
+  .ex-caja{background:#fff; border-radius:14px; padding:22px; width:100%; max-width:380px; font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; color:#22291f;}
+  .ex-caja h2{margin:0 0 6px; font-size:19px;} .ex-sub{font-size:12.5px; color:#767061;}
+  .ex-caja input, .ex-panel input, .ex-panel select{width:100%; padding:11px 12px; font-size:16px; border-radius:9px; border:1px solid #dcd8cb; box-sizing:border-box; font-family:inherit;}
+  .ex-btn{width:100%; padding:12px; border:none; border-radius:10px; font-size:15px; font-weight:700; cursor:pointer; margin-top:12px; background:#3a5a45; color:#fff; font-family:inherit;}
+  .ex-btn.sec{background:#fff; color:#22291f; border:1px solid #dcd8cb;}
+  .ex-err{color:#b3261e; font-size:13px; margin-top:8px;}
+  .ex-admin{position:fixed; inset:0; background:#f6f4ee; z-index:950; display:none; overflow:auto; font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; color:#22291f;}
+  .ex-panel{max-width:900px; margin:0 auto; padding:18px 16px 60px;}
+  .ex-card{background:#fff; border:1px solid #dcd8cb; border-radius:14px; padding:16px; margin-bottom:14px;}
+  .ex-tabs{display:flex; gap:8px; margin:12px 0;} .ex-tabs button{flex:1; padding:10px; border-radius:9px; border:1px solid #dcd8cb; background:#fff; font-weight:700; cursor:pointer; font-family:inherit;}
+  .ex-tabs button.on{background:#3a5a45; color:#fff; border-color:#3a5a45;}
+  .ex-t{width:100%; border-collapse:collapse; font-size:12.5px;} .ex-t th{text-align:left; color:#767061; font-size:11px; text-transform:uppercase; padding:6px; border-bottom:2px solid #dcd8cb;}
+  .ex-t td{padding:7px 6px; border-bottom:1px solid #eee; vertical-align:top;} .ex-t .n{text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap;}
+  .ex-fila{display:flex; gap:10px; flex-wrap:wrap; align-items:end;} .ex-fila > div{flex:1; min-width:140px;}
+  .ex-fila label{display:block; font-size:12px; color:#767061; font-weight:600; margin-bottom:4px;}
+</style>
+
+<!-- Ingreso con PIN de usuario -->
+<div class="ex-velo" id="exLogin">
+  <div class="ex-caja">
+    <h2>👤 ¿Quién carga?</h2>
+    <div class="ex-sub" style="margin-bottom:12px;">Ingresá tu PIN personal. Queda guardado en este celular y cada factura que cargues va a quedar con tu nombre.</div>
+    <input type="password" id="exPin" inputmode="numeric" autocomplete="off" placeholder="PIN" onkeydown="if(event.key==='Enter') exEntrar()">
+    <button type="button" class="ex-btn" onclick="exEntrar()">Entrar</button>
+    <div class="ex-err" id="exLoginMsg"></div>
+    <div class="ex-sub" style="margin-top:12px;">¿No tenés PIN? Pedíselo a administración.</div>
+  </div>
+</div>
+
+<!-- Administración -->
+<div class="ex-admin" id="exAdmin">
+  <div class="ex-panel">
+    <div style="display:flex; justify-content:space-between; align-items:center;"><h2 style="margin:0;">⚙️ Administración</h2><button type="button" class="ex-link" onclick="exAdmCerrar()">✕ Cerrar</button></div>
+    <div class="ex-card" id="exAdmPinBox" style="margin-top:14px;">
+      <label class="ex-sub" style="font-weight:600;">PIN de administración</label>
+      <input type="password" id="exAdmPin" inputmode="numeric" onkeydown="if(event.key==='Enter') exAdmEntrar()" style="margin-top:6px;">
+      <button type="button" class="ex-btn" onclick="exAdmEntrar()">Entrar</button>
+    </div>
+    <div id="exAdmPanel" style="display:none;">
+      <div class="ex-tabs"><button type="button" data-t="cargas" onclick="exAdmTab('cargas')">🧾 Cargas</button><button type="button" data-t="usuarios" onclick="exAdmTab('usuarios')">👤 Usuarios</button></div>
+      <div id="exTabCargas">
+        <div class="ex-card">
+          <div class="ex-fila">
+            <div><label>Mes (según fecha de carga)</label><input type="month" id="exMes" onchange="exCargas()"></div>
+            <div><label>Cargado por</label><select id="exFiltroUsr" onchange="exPintarCargas()"><option value="">Todos</option></select></div>
+          </div>
+          <button type="button" class="ex-btn sec" id="exBtnExcel" onclick="exExcel()">⬇️ Descargar Excel del mes (facturas y artículos)</button>
+          <div id="exCargasRes"></div>
+        </div>
+      </div>
+      <div id="exTabUsuarios" style="display:none;">
+        <div class="ex-card">
+          <button type="button" class="ex-btn" style="margin-top:0;" onclick="exUsrEditar()">➕ Nuevo usuario</button>
+          <div id="exUsrForm" style="display:none; margin-top:14px; padding-top:12px; border-top:1px solid #eee;">
+            <b id="exUsrTit">Nuevo usuario</b>
+            <div class="ex-fila" style="margin-top:8px;">
+              <div><label>Nombre</label><input type="text" id="exUsrNombre" placeholder="Ej: María Pérez"></div>
+              <div><label>PIN (4 a 6 números)</label><input type="text" id="exUsrPin" inputmode="numeric" maxlength="6"></div>
+            </div>
+            <button type="button" class="ex-btn" onclick="exUsrGuardar()">Guardar</button>
+            <button type="button" class="ex-btn sec" onclick="document.getElementById('exUsrForm').style.display='none'">Cancelar</button>
+          </div>
+          <div id="exUsrLista" style="margin-top:14px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<div style="text-align:center; margin:10px 0 40px;"><button type="button" class="ex-link" onclick="exAdmAbrir()" style="color:#767061;">⚙️ Administración</button></div>
+
+<script>
+// ===================== USUARIOS, SIN SEÑAL Y ADMINISTRACIÓN (v. administración) =====================
+// - Cada persona entra con su PIN: cada factura queda con su nombre ("Cargado por").
+// - Sin señal: la factura se guarda en el celular y se envía sola cuando vuelve internet.
+// - La foto la lee el script (la clave de Gemini está en el servidor).
+// - ⚙️ Administración (PIN): usuarios, control de lo cargado por mes y usuario, y Excel.
+const EX_K = location.pathname;                       // cada herramienta guarda lo suyo
+const exLS = (k, v) => { try{ if(v === undefined) return localStorage.getItem(k + EX_K) || ''; if(v === null) localStorage.removeItem(k + EX_K); else localStorage.setItem(k + EX_K, v); }catch(e){ return ''; } };
+const exEsc = s => String(s ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const exFetch = window.fetch.bind(window);
+let exUsuario = { pin: exLS('usr_pin_'), nombre: exLS('usr_nombre_') };
+
+// ---------- lectura de la foto en el servidor ----------
+async function leerEnServidor(prompt, base64, mime){
+  const resp = await fetch(getScriptUrl(), { method:'POST', body: JSON.stringify({ accion:'leer', prompt, foto: base64, mime: mime || 'image/jpeg' }) });
+  const r = JSON.parse(await resp.text());
+  if(!r.ok) throw new Error(r.error || 'No se pudo leer la foto');
+  return r.datos || {};
+}
+
+// ---------- cola de facturas sin enviar (IndexedDB) ----------
+function exDB(){
+  return new Promise((ok, mal)=>{
+    const rq = indexedDB.open('cola_facturas' + EX_K, 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore('pend', { keyPath: 'k' });
+    rq.onsuccess = () => ok(rq.result); rq.onerror = () => mal(rq.error);
+  });
+}
+async function exCola(op, valor){
+  const db = await exDB();
+  return new Promise((ok, mal)=>{
+    const tx = db.transaction('pend', op === 'listar' ? 'readonly' : 'readwrite'), st = tx.objectStore('pend');
+    const rq = op === 'listar' ? st.getAll() : op === 'agregar' ? st.put(valor) : st.delete(valor);
+    rq.onsuccess = () => ok(rq.result); rq.onerror = () => mal(rq.error);
+  });
+}
+const exRespuesta = obj => new Response(JSON.stringify(obj), { status: 200, headers: { 'Content-Type': 'application/json' } });
+function exEsUrlScript(u){ const s = String(u || ''); return s && getScriptUrl() && s.split('?')[0] === getScriptUrl(); }
+
+// Todas las llamadas al script pasan por acá: se agrega el PIN de quien carga, y si no hay señal la factura va a la cola.
+window.fetch = async function(url, opts){
+  if(!exEsUrlScript(url) || !opts || String(opts.method || '').toUpperCase() !== 'POST') return exFetch(url, opts);
+  let body = {};
+  try{ body = JSON.parse(opts.body || '{}'); }catch(e){ return exFetch(url, opts); }
+  body.pinUsuario = exUsuario.pin || '';
+  const nuevoOpts = Object.assign({}, opts, { body: JSON.stringify(body) });
+  const esGuardado = !!body.registro && body.accion !== 'borrar';
+  if(esGuardado && navigator.onLine === false){ await exEncolar(body); return exRespuesta({ ok: true, encolada: true }); }
+  try{
+    const resp = await exFetch(url, nuevoOpts);
+    const txt = await resp.clone().text();
+    try{ const j = JSON.parse(txt); if(j && j.pinUsuario){ exSalirUsuario(true); } }catch(e){}
+    if(esGuardado) setTimeout(exEnviarCola, 1500);
+    return resp;
+  }catch(err){
+    if(esGuardado){ await exEncolar(body); return exRespuesta({ ok: true, encolada: true }); }
+    throw err;
+  }
+};
+async function exEncolar(body){
+  await exCola('agregar', { k: 'q' + Date.now() + Math.random().toString(36).slice(2,6), body, creado: new Date().toISOString(), error: '' });
+  exAvisoCola('📶 <b>Sin señal:</b> la factura quedó guardada en este celular y se va a enviar sola cuando vuelva internet. No cierres la página hasta que se envíe.');
+}
+let exEnviando = false;
+async function exEnviarCola(){
+  if(exEnviando || !getScriptUrl() || navigator.onLine === false) return exAvisoCola();
+  exEnviando = true;
+  let enviadas = 0, repetidas = 0;
+  try{
+    const lista = (await exCola('listar')) || [];
+    for(const it of lista){
+      try{
+        it.body.pinUsuario = exUsuario.pin || it.body.pinUsuario || '';
+        const r = JSON.parse(await (await exFetch(getScriptUrl(), { method:'POST', body: JSON.stringify(it.body) })).text());
+        if(r.ok){ enviadas++; await exCola('borrar', it.k); }
+        else if(r.duplicado){ repetidas++; await exCola('borrar', it.k); }
+        else if(r.pinUsuario){ exSalirUsuario(true); break; }
+        else { it.error = r.error || 'Error'; await exCola('agregar', it); }
+      }catch(e){ break; }   // sigue sin señal: se reintenta más tarde
+    }
+  }catch(e){ console.warn(e); }
+  exEnviando = false;
+  if(enviadas || repetidas) exAvisoCola(`✓ Se enviaron ${enviadas} factura(s) que estaban guardadas en el celular.${repetidas ? ` ${repetidas} ya estaban cargadas.` : ''}`, true);
+  else exAvisoCola();
+}
+async function exAvisoCola(msg, ok){
+  const el = document.getElementById('exCola'); if(!el) return;
+  let n = 0; try{ n = ((await exCola('listar')) || []).length; }catch(e){}
+  const conError = n ? ((await exCola('listar')) || []).find(x=>x.error) : null;
+  if(!msg && !n){ el.style.display = 'none'; return; }
+  el.className = 'ex-cola ' + (ok && !n ? 'ok' : '');
+  el.innerHTML = (msg ? msg + (n ? '<br>' : '') : '') + (n ? `📦 <b>${n}</b> factura(s) en el celular esperando para enviarse.${conError ? ` <span style="color:#b3261e">Último error: ${exEsc(conError.error)}</span>` : ''} <button type="button" class="ex-link" onclick="exEnviarCola()">Enviar ahora</button>` : '');
+  el.style.display = 'block';
+  if(ok && !n) setTimeout(()=>{ el.style.display = 'none'; }, 8000);
+}
+window.addEventListener('online', exEnviarCola);
+setInterval(exEnviarCola, 45000);
+
+// ---------- usuario (PIN) ----------
+function exMostrarLogin(mostrar){
+  document.getElementById('exLogin').style.display = mostrar ? 'flex' : 'none';
+  if(mostrar) setTimeout(()=>document.getElementById('exPin').focus(), 100);
+}
+function exPintarUsuario(){
+  const b = document.getElementById('exUser');
+  b.style.display = exUsuario.nombre ? 'flex' : 'none';
+  b.innerHTML = `👤 <b>${exEsc(exUsuario.nombre)}</b> <button type="button" class="ex-link" onclick="exSalirUsuario()">Cambiar usuario</button>`;
+}
+function exSalirUsuario(porError){
+  exUsuario = { pin: '', nombre: '' }; exLS('usr_pin_', null); exLS('usr_nombre_', null);
+  exPintarUsuario(); exMostrarLogin(true);
+  if(porError) document.getElementById('exLoginMsg').textContent = 'Tu PIN ya no es válido. Ingresalo de nuevo.';
+}
+async function exEntrar(){
+  const pin = document.getElementById('exPin').value.trim(), msg = document.getElementById('exLoginMsg');
+  if(!pin) return;
+  msg.textContent = 'Verificando...';
+  try{
+    const r = JSON.parse(await (await exFetch(getScriptUrl(), { method:'POST', body: JSON.stringify({ accion:'usuario', pinUsuario: pin }) })).text());
+    if(!r.ok){ msg.textContent = r.error || 'PIN incorrecto.'; return; }
+    exUsuario = { pin, nombre: r.nombre || '' }; exLS('usr_pin_', pin); exLS('usr_nombre_', r.nombre || '');
+    document.getElementById('exPin').value = ''; msg.textContent = '';
+    exPintarUsuario(); exMostrarLogin(false); exEnviarCola();
+  }catch(e){ msg.textContent = 'No hay conexión. Probá de nuevo cuando tengas señal.'; }
+}
+async function exIniciar(){
+  if(!getScriptUrl()) return;
+  exPintarUsuario(); exAvisoCola();
+  if(exUsuario.pin && exUsuario.nombre){ exEnviarCola(); }
+  try{
+    const r = JSON.parse(await (await exFetch(getScriptUrl(), { method:'POST', body: JSON.stringify({ accion:'usuario', pinUsuario: exUsuario.pin }) })).text());
+    if(r.ok && r.sinUsuarios){ exUsuario = { pin: '', nombre: '' }; exPintarUsuario(); exMostrarLogin(false); exEnviarCola(); return; }
+    if(r.ok){ if(r.nombre !== exUsuario.nombre){ exUsuario.nombre = r.nombre; exLS('usr_nombre_', r.nombre); exPintarUsuario(); } exMostrarLogin(false); exEnviarCola(); return; }
+    exSalirUsuario(!!exUsuario.pin);
+  }catch(e){
+    // sin señal: si ya había entrado, sigue trabajando (las facturas van a la cola)
+    if(!exUsuario.pin) exMostrarLogin(true);
+  }
+}
+
+// ---------- ADMINISTRACIÓN ----------
+let exAdm = { pin: '', tab: 'cargas', cargas: null, usuarios: [] };
+const exMesActual = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0'); };
+async function exAdmPost(body){
+  const r = JSON.parse(await (await exFetch(getScriptUrl(), { method:'POST', body: JSON.stringify(Object.assign({ pinAdmin: exAdm.pin }, body)) })).text());
+  if(!r.ok && r.pinAdmin){ exAdm.pin = ''; exAdmAbrir(); }
+  if(!r.ok) throw new Error(r.error || 'Error');
+  return r;
+}
+function exAdmAbrir(){
+  const o = document.getElementById('exAdmin'); o.style.display = 'block'; document.body.style.overflow = 'hidden';
+  document.getElementById('exAdmPinBox').style.display = exAdm.pin ? 'none' : 'block';
+  document.getElementById('exAdmPanel').style.display = exAdm.pin ? 'block' : 'none';
+  if(exAdm.pin){ if(!document.getElementById('exMes').value) document.getElementById('exMes').value = exMesActual(); exAdmTab(exAdm.tab); }
+  else setTimeout(()=>document.getElementById('exAdmPin').focus(), 100);
+}
+function exAdmCerrar(){ document.getElementById('exAdmin').style.display = 'none'; document.body.style.overflow = ''; }
+async function exAdmEntrar(){
+  const pin = document.getElementById('exAdmPin').value.trim(); if(!pin) return;
+  try{
+    const r = JSON.parse(await (await exFetch(getScriptUrl(), { method:'POST', body: JSON.stringify({ accion:'admPin', pinAdmin: pin }) })).text());
+    if(!r.ok){ alert('PIN incorrecto.'); return; }
+    exAdm.pin = pin; document.getElementById('exAdmPin').value = ''; exAdmAbrir();
+  }catch(e){ alert('No se pudo verificar: ' + e.message); }
+}
+function exAdmTab(t){
+  exAdm.tab = t;
+  document.querySelectorAll('#exAdmPanel .ex-tabs button').forEach(b=>b.classList.toggle('on', b.dataset.t === t));
+  document.getElementById('exTabCargas').style.display = t === 'cargas' ? 'block' : 'none';
+  document.getElementById('exTabUsuarios').style.display = t === 'usuarios' ? 'block' : 'none';
+  if(t === 'cargas') exCargas(); else exUsuarios();
+}
+const exCol = (cols, nombres) => { for(const n of nombres){ const i = cols.indexOf(n); if(i !== -1) return i; } return -1; };
+const exPlata = n => Number(n || 0).toLocaleString('es-UY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+async function exCargas(){
+  const el = document.getElementById('exCargasRes');
+  el.innerHTML = '<div class="ex-sub">Cargando...</div>';
+  try{
+    exAdm.cargas = await exAdmPost({ accion:'admCargas', mes: document.getElementById('exMes').value || exMesActual() });
+    exPintarCargas();
+  }catch(e){ el.innerHTML = `<div class="ex-err">${exEsc(e.message)}</div>`; }
+}
+function exPintarCargas(){
+  const el = document.getElementById('exCargasRes'), d = exAdm.cargas; if(!d) return;
+  const c = d.columnas, f = d.filas;
+  const iU = exCol(c, ['Cargado por']), iP = exCol(c, ['Proveedor']), iN = exCol(c, ['N° factura','Factura']), iI = exCol(c, ['Importe']),
+    iM = exCol(c, ['Moneda']), iC = exCol(c, ['Fecha carga']), iF = exCol(c, ['Fecha factura','Fecha Factura']), iA = exCol(c, ['Artículos']), iT = exCol(c, ['Tipo']), iO = exCol(c, ['Origen']);
+  const quien = r => (iU >= 0 && String(r[iU]).trim()) || '(sin usuario)';
+  const sel = document.getElementById('exFiltroUsr'), actual = sel.value;
+  const nombres = [...new Set(f.map(quien))].sort();
+  sel.innerHTML = '<option value="">Todos</option>' + nombres.map(n=>`<option ${n===actual?'selected':''}>${exEsc(n)}</option>`).join('');
+  const resumen = {};
+  f.forEach(r=>{ const q = quien(r), m = (iM >= 0 && r[iM]) || 'UYU'; resumen[q] = resumen[q] || { n:0, UYU:0, USD:0 }; resumen[q].n++; resumen[q][m === 'USD' ? 'USD' : 'UYU'] += Number(r[iI]) || 0; });
+  const filas = f.filter(r => !sel.value || quien(r) === sel.value).slice().reverse();
+  el.innerHTML = `<div class="ex-sub" style="margin:8px 0">${f.length} carga(s) en el mes</div>
+    <table class="ex-t"><tr><th>Cargado por</th><th class="n">Cant.</th><th class="n">$ UYU</th><th class="n">USD</th></tr>
+    ${Object.entries(resumen).sort((a,b)=>b[1].n-a[1].n).map(([q,x])=>`<tr><td>${exEsc(q)}</td><td class="n">${x.n}</td><td class="n">${exPlata(x.UYU)}</td><td class="n">${x.USD ? exPlata(x.USD) : ''}</td></tr>`).join('')}</table>
+    <div style="overflow-x:auto; margin-top:12px"><table class="ex-t"><tr><th>Cargada</th><th>Proveedor</th><th>N°</th><th>Fecha fact.</th><th class="n">Importe</th><th>Cargado por</th><th>Artículos</th></tr>
+    ${filas.map(r=>`<tr><td>${exEsc(String(iC>=0?r[iC]:'').slice(0,16))}</td><td>${exEsc(r[iP])}${iO>=0&&r[iO]?` <span class="ex-sub">${exEsc(r[iO])}</span>`:''}${iT>=0&&r[iT]&&r[iT]!=='Factura'?` <span class="ex-sub">${exEsc(r[iT])}</span>`:''}</td><td>${exEsc(iN>=0?r[iN]:'')}</td><td>${exEsc(String(iF>=0?r[iF]:'').slice(0,10))}</td>
+      <td class="n">${exEsc((iM>=0&&r[iM]==='USD')?'USD ':'')}${exPlata(r[iI])}</td><td>${exEsc(quien(r))}</td><td>${exEsc(iA>=0?r[iA]:'')}</td></tr>`).join('') || '<tr><td colspan="7" class="ex-sub">No hay cargas.</td></tr>'}</table></div>`;
+}
+async function exUsuarios(){
+  const el = document.getElementById('exUsrLista'); el.innerHTML = '<div class="ex-sub">Cargando...</div>';
+  try{
+    exAdm.usuarios = (await exAdmPost({ accion:'admUsuarios' })).usuarios || [];
+    el.innerHTML = exAdm.usuarios.length ? `<table class="ex-t"><tr><th>Nombre</th><th>PIN</th><th>Estado</th><th>Último ingreso</th><th></th></tr>
+      ${exAdm.usuarios.map((u,i)=>`<tr><td>${exEsc(u.nombre)}</td><td>${exEsc(u.pin)}</td><td>${u.activo ? 'Activo' : '<span style="color:#b3261e">Baja</span>'}</td><td class="ex-sub">${exEsc(u.ultimo)}</td>
+        <td><button type="button" class="ex-link" onclick="exUsrEditar(${i})">Modificar</button> · <button type="button" class="ex-link" onclick="exUsrActivo(${i})">${u.activo ? 'Dar de baja' : 'Dar de alta'}</button></td></tr>`).join('')}</table>`
+      : '<div class="ex-sub">Todavía no hay usuarios. Mientras no haya ninguno, la herramienta funciona sin pedir PIN. Cuando cargues el primero, todos van a tener que entrar con su PIN.</div>';
+  }catch(e){ el.innerHTML = `<div class="ex-err">${exEsc(e.message)}</div>`; }
+}
+let exUsrEditando = null;
+function exUsrEditar(i){
+  const u = i === undefined ? null : exAdm.usuarios[i]; exUsrEditando = u;
+  document.getElementById('exUsrNombre').value = u ? u.nombre : ''; document.getElementById('exUsrPin').value = u ? u.pin : '';
+  document.getElementById('exUsrTit').textContent = u ? 'Modificar usuario' : 'Nuevo usuario';
+  document.getElementById('exUsrForm').style.display = 'block'; document.getElementById('exUsrNombre').focus();
+}
+async function exUsrGuardar(){
+  const u = { nombre: document.getElementById('exUsrNombre').value.trim(), pin: document.getElementById('exUsrPin').value.trim(),
+    activo: exUsrEditando ? exUsrEditando.activo : true, nombreAnterior: exUsrEditando ? exUsrEditando.nombre : '' };
+  try{ await exAdmPost({ accion:'admGuardarUsuario', u }); document.getElementById('exUsrForm').style.display = 'none'; exUsuarios(); }
+  catch(e){ alert(e.message); }
+}
+async function exUsrActivo(i){
+  const u = exAdm.usuarios[i];
+  if(!confirm(u.activo ? `¿Dar de baja a ${u.nombre}? No va a poder cargar más (lo que cargó queda).` : `¿Dar de alta de nuevo a ${u.nombre}?`)) return;
+  try{ await exAdmPost({ accion:'admGuardarUsuario', u: { nombre: u.nombre, pin: u.pin, activo: !u.activo, nombreAnterior: u.nombre } }); exUsuarios(); }
+  catch(e){ alert(e.message); }
+}
+function exSheetJS(){
+  if(window.XLSX) return Promise.resolve();
+  return new Promise((ok, mal)=>{ const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+    s.onload = ok; s.onerror = ()=>mal(new Error('No se pudo cargar el generador de Excel.')); document.head.appendChild(s); });
+}
+async function exExcel(){
+  const b = document.getElementById('exBtnExcel'), t = b.textContent; b.disabled = true; b.textContent = 'Armando el Excel...';
+  try{
+    await exSheetJS();
+    const mes = document.getElementById('exMes').value || exMesActual();
+    const [fa, ar] = await Promise.all([exAdmPost({ accion:'admCargas', mes }), exAdmPost({ accion:'admArticulos', mes })]);
+    const aFecha = v => { const m = String(v ?? '').match(/^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?$/); return m ? new Date(+m[1], +m[2]-1, +m[3], +(m[4]||0), +(m[5]||0)) : v; };
+    const hoja = d => { const ws = XLSX.utils.aoa_to_sheet([d.columnas, ...d.filas.map(r=>r.map(aFecha))], { cellDates: true });
+      Object.keys(ws).forEach(k=>{ const c = ws[k]; if(c && c.t === 'd') c.z = 'dd/mm/yyyy'; });
+      ws['!cols'] = d.columnas.map(n=>({ wch: Math.max(10, Math.min(32, String(n).length + 4)) })); return ws; };
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, hoja(fa), 'Facturas');
+    XLSX.utils.book_append_sheet(wb, hoja(ar), 'Artículos');
+    XLSX.writeFile(wb, `Facturas_${(document.title.split('—')[1] || 'herramienta').trim().replace(/\s+/g,'')}_${mes}.xlsx`);
+  }catch(e){ alert('No se pudo armar el Excel: ' + e.message); }
+  finally{ b.disabled = false; b.textContent = t; }
+}
+
+document.addEventListener('DOMContentLoaded', ()=>{});
+setTimeout(exIniciar, 300);
+
 </script>
 </body>
 </html>
