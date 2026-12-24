@@ -150,11 +150,11 @@
   <div id="panelCargar">
     <div class="card">
       <div class="camrow">
-        <button class="btn-cam btn-cam-primary" onclick="document.getElementById('camInput').click()">📷 Sacar foto</button>
+        <button class="btn-cam btn-cam-primary" onclick="sacarFoto()">📷 Sacar foto</button>
         <button class="btn-cam" onclick="document.getElementById('fileInput').click()">🖼️ Elegir de la galería</button>
       </div>
       <div id="camaraWrap" style="display:none;">
-        <video id="video" autoplay playsinline></video>
+        <video id="video" autoplay playsinline muted></video>
         <div id="qrVivo" style="font-size:12.5px; color:#767061; margin-top:6px;"></div>
         <div class="camrow" style="margin-top:8px;">
           <button class="btn-cam btn-cam-primary" onclick="capturarFoto()">Capturar</button>
@@ -162,7 +162,7 @@
         </div>
       </div>
       <canvas id="canvas" style="display:none;"></canvas>
-      <div class="sub" style="margin-top:8px; text-align:center;">"Sacar foto" abre la cámara del celular. Si no abre, <button class="link" onclick="abrirCamara()" style="background:none;border:none;color:inherit;text-decoration:underline;cursor:pointer;padding:0;font:inherit;">usar la cámara dentro de la página</button>.</div>
+      <div class="sub" id="camAyuda" style="margin-top:8px; text-align:center;"></div>
       <input type="file" id="fileInput" accept="image/*">
       <input type="file" id="camInput" accept="image/*" capture="environment">
       <div id="previewWrap"></div>
@@ -714,10 +714,12 @@ async function abrirCamara(){
   const wrap = document.getElementById('camaraWrap');
   const video = document.getElementById('video');
   try{
-    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    cerrarCamara();
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 2560 }, height: { ideal: 1440 } } });
     video.srcObject = cameraStream;
     iniciarEscaneoVivo();
     wrap.style.display = 'block';
+    wrap.scrollIntoView({ block: 'nearest' });
   }catch(err){
     console.error(err);
     let msg = 'No se pudo acceder a la cámara desde esta vista. ';
@@ -741,6 +743,7 @@ function cerrarCamara(){
 async function capturarFoto(){
   const video = document.getElementById('video');
   const canvas = document.getElementById('canvas');
+  if(!video.videoWidth){ avisoVivo('La cámara todavía está abriendo. Esperá un segundo y tocá <b>Capturar</b> de nuevo.', false); return; }
   const maxDim = 1280;
   let w = video.videoWidth, h = video.videoHeight;
   if(w > h && w > maxDim){ h = Math.round(h * maxDim/w); w = maxDim; }
@@ -776,18 +779,90 @@ function selectPill(el, group){
   }
 }
 
-document.getElementById('fileInput').addEventListener('change', async (e)=>{
-  const file = e.target.files[0];
-  if(!file) return;
-  const resized = await resizeImage(file, 1280);
-  await procesarImagen(resized.base64, resized.mediaType, file.name || 'Foto elegida', file);
+// ---- Sacar foto ----
+// La cámara del celular es otra app: en algunos equipos Android, mientras está abierta, el sistema cierra
+// esta página por falta de memoria. Al volver, la página arranca de cero y la foto se pierde.
+// Antes de abrir la cámara se deja una marca: si la página arranca con la marca puesta, pasó eso, y en ese
+// celular "Sacar foto" pasa a usar la cámara dentro de la página (no sale del navegador, no se puede perder).
+const CAM_MARCA = 'cam_abierta_' + location.pathname, CAM_MODO = 'cam_modo_' + location.pathname;
+const camLS = (k, v) => { try{ if(v === undefined) return localStorage.getItem(k) || ''; if(v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }catch(e){} return ''; };
+let esperaFoto = null;
+
+function sacarFoto(){
+  if(camLS(CAM_MODO) === 'pagina') abrirCamara(); else camaraCelular();
+}
+function camaraCelular(){
+  cerrarCamara();
+  const inp = document.getElementById('camInput');
+  inp.value = '';                       // si no, repetir una foto con el mismo nombre no avisa
+  camLS(CAM_MARCA, String(Date.now()));
+  inp.click();
+}
+function usarCamara(modo){
+  camLS(CAM_MODO, modo === 'pagina' ? 'pagina' : null);
+  pintarAyudaCamara();
+  document.getElementById('statusWrap').innerHTML = '';
+  sacarFoto();
+}
+function pintarAyudaCamara(){
+  const enPagina = camLS(CAM_MODO) === 'pagina';
+  document.getElementById('camAyuda').innerHTML = (enPagina
+    ? '"Sacar foto" abre la cámara dentro de la página. Si preferís, '
+    : '"Sacar foto" abre la cámara del celular. Si no abre o la foto no aparece, ')
+    + `<button type="button" onclick="usarCamara('${enPagina ? 'celular' : 'pagina'}')" style="background:none;border:none;color:inherit;text-decoration:underline;cursor:pointer;padding:0;font:inherit;">${enPagina ? 'usar la cámara del celular' : 'usar la cámara dentro de la página'}</button>.`;
+}
+function avisoFotoPerdida(texto){
+  document.getElementById('statusWrap').innerHTML = `<div class="status warn">${texto}</div>
+    <button type="button" class="btn-cam btn-cam-primary" style="width:100%; margin-top:8px;" onclick="usarCamara('pagina')">📷 Abrir la cámara dentro de la página</button>`;
+}
+
+// Foto elegida o recién sacada: siempre termina en la factura leída o en un aviso, nunca en silencio
+async function recibirFoto(inp, nombre){
+  clearTimeout(esperaFoto);
+  const file = inp.files[0];
+  if(!file){ camLS(CAM_MARCA, null); return; }
+  lecturaId++;                           // descarta la lectura anterior, si todavía estaba en curso
+  document.getElementById('formCard').style.display = 'none';
+  document.getElementById('previewWrap').innerHTML = '';
+  document.getElementById('statusWrap').innerHTML = `<div class="status busy"><div class="spinner"></div> Cargando la foto...</div>`;
+  try{
+    const r = await resizeImage(file, 1280);
+    camLS(CAM_MARCA, null);
+    await procesarImagen(r.base64, r.mediaType, nombre || file.name || 'Foto elegida', r.grande);
+  }catch(err){
+    console.error(err);
+    camLS(CAM_MARCA, null);
+    avisoFotoPerdida(`No se pudo abrir la foto (${escapeHtml(file.type || 'formato desconocido')}, ${(file.size/1048576).toFixed(1)} MB). Probá sacarla de nuevo.`);
+  }finally{
+    inp.value = '';
+  }
+}
+document.getElementById('fileInput').addEventListener('change', e => recibirFoto(e.target, ''));
+document.getElementById('camInput').addEventListener('change', e => recibirFoto(e.target, 'Foto de la cámara'));
+document.getElementById('camInput').addEventListener('cancel', () => { clearTimeout(esperaFoto); camLS(CAM_MARCA, null); });
+
+// Se volvió de la cámara, la página sigue viva, pero la foto no llegó
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(esperaFoto);
+  if(document.visibilityState !== 'visible' || !camLS(CAM_MARCA)) return;
+  esperaFoto = setTimeout(() => {
+    const st = document.getElementById('statusWrap');
+    if(!camLS(CAM_MARCA) || st.querySelector('.busy')) return;
+    camLS(CAM_MARCA, null);
+    avisoFotoPerdida('La cámara del celular no devolvió la foto. Sacala con la cámara de la página:');
+  }, 6000);
 });
-document.getElementById('camInput').addEventListener('change', async (e)=>{
-  const file = e.target.files[0];
-  if(!file) return;
-  const resized = await resizeImage(file, 1280);
-  await procesarImagen(resized.base64, resized.mediaType, 'Foto de la cámara', file);
-});
+
+// La página arrancó de cero mientras la cámara estaba abierta
+(function(){
+  const t = Number(camLS(CAM_MARCA)) || 0;
+  camLS(CAM_MARCA, null);
+  if(t && Date.now() - t < 15*60000){
+    camLS(CAM_MODO, 'pagina');
+    avisoFotoPerdida('El celular cerró esta página mientras la cámara estaba abierta y la foto se perdió. Desde ahora, en este celular, "Sacar foto" usa la cámara dentro de la página:');
+  }
+  pintarAyudaCamara();
+})();
 
 // ---- Código QR de DGI (e-Factura) ----
 // El QR de los CFE trae: RUT emisor, tipo de CFE, serie, número, total, fecha y código de seguridad.
@@ -1019,25 +1094,36 @@ async function completarConFoto(miId, geminiP){
   if(el) el.outerHTML = msgs.length ? `<div class="status ok" style="margin-top:6px;">✓ Completado con la foto: ${msgs.join(' · ')}</div>` : '';
 }
 
-function resizeImage(file, maxDim){
-  return new Promise((resolve, reject)=>{
+// Abre la foto una sola vez y saca dos copias: la que se guarda (maxDim) y una más grande para buscar el QR.
+// Las fotos de 50 MP o más no se vuelven a abrir enteras, para no quedarse sin memoria.
+async function abrirFoto(file){
+  const url = URL.createObjectURL(file);
+  try{
     const img = new Image();
-    const reader = new FileReader();
-    reader.onload = (e)=>{ img.src = e.target.result; };
-    reader.onerror = reject;
-    img.onload = ()=>{
-      let w = img.width, h = img.height;
-      if(w > h && w > maxDim){ h = Math.round(h * maxDim/w); w = maxDim; }
-      else if(h > maxDim){ w = Math.round(w * maxDim/h); h = maxDim; }
-      const canvas = document.createElement('canvas');
-      canvas.width = w; canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
-      resolve({ base64: dataUrl.split(',')[1], mediaType: 'image/jpeg' });
-    };
-    img.onerror = reject;
-    reader.readAsDataURL(file);
-  });
+    await new Promise((ok, mal)=>{ img.onload = ok; img.onerror = ()=>mal(new Error('No se pudo abrir la imagen')); img.src = url; });
+    return img;
+  }catch(e){
+    if(typeof createImageBitmap === 'function') return await createImageBitmap(file);   // segundo intento por otra vía
+    throw e;
+  }finally{ setTimeout(()=>URL.revokeObjectURL(url), 30000); }
+}
+function achicar(fuente, w, h, maxDim){
+  const k = Math.min(1, maxDim / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w*k)); c.height = Math.max(1, Math.round(h*k));
+  c.getContext('2d').drawImage(fuente, 0, 0, c.width, c.height);
+  return c;
+}
+async function resizeImage(file, maxDim){
+  if(!file.size) throw new Error('La foto llegó vacía');
+  const img = await abrirFoto(file);
+  const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+  if(!w || !h) throw new Error('La foto llegó vacía');
+  const grande = achicar(img, w, h, 3200);
+  if(img.close) img.close();
+  const dataUrl = achicar(grande, grande.width, grande.height, maxDim).toDataURL('image/jpeg', 0.65);
+  if(dataUrl.length < 200) throw new Error('No se pudo convertir la foto');
+  return { base64: dataUrl.split(',')[1], mediaType: 'image/jpeg', grande };
 }
 
 async function leerFactura(base64, mediaType){
